@@ -34,6 +34,8 @@ Pasos:
 
 Mientras una ruta esté vacía, la web muestra un hueco con el texto «Imagen pendiente».
 
+**Visor ampliado:** al pulsar la foto en la ficha se abre a pantalla completa con zoom. Si existe una versión grande con el mismo nombre en `assets/zoom/` (2400 × 3600 px), el visor usa esa; si no, usa la normal.
+
 Recomendaciones para las imágenes:
 
 - Formato vertical **2:3** (por ejemplo, 1200 × 1800 px). Las tarjetas y la ficha usan esa proporción.

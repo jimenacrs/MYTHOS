@@ -224,6 +224,8 @@ function renderPhoto() {
   document.querySelector('.gallery-controls').hidden = photos.length < 2;
   $('detail-thumbs').hidden = photos.length < 2;
   $('detail-thumbs').querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === photoIndex)));
+  $('zoom-open').hidden = !ph?.src;
+  $('detail-image').classList.toggle('can-zoom', Boolean(ph?.src));
 }
 function sourceEntry(s, idPrefix, withPieces) {
   const item = node('div', 'bib-entry');
@@ -276,6 +278,81 @@ let touchX = null;
 $('detail-image').addEventListener('touchstart', e => { touchX = e.touches[0].clientX; }, { passive: true });
 $('detail-image').addEventListener('touchend', e => { if (touchX === null) return; const dx = e.changedTouches[0].clientX - touchX; touchX = null; if (Math.abs(dx) > 40) changePhoto(dx < 0 ? 1 : -1); });
 $('detail-save').onclick = () => activeProduct && toggleFavorite(activeProduct.id);
+
+/* ---------- Visor ampliado: zoom con rueda, pellizco, doble clic y arrastre ---------- */
+/* Usa la versión grande de assets/zoom/ si existe; si no, la imagen normal. */
+const zoomDialog = $('zoom-dialog'), stage = $('zoom-stage'), zImg = $('zoom-img');
+const zoomSrc = src => src.replace(/^assets\/(?!zoom\/)/, 'assets/zoom/');
+const Z_MAX = 5;
+let zScale = 1, zx = 0, zy = 0, zIndex = 0;
+function zClamp() {
+  const r = stage.getBoundingClientRect();
+  const mx = Math.max(0, (zImg.offsetWidth * zScale - r.width) / 2), my = Math.max(0, (zImg.offsetHeight * zScale - r.height) / 2);
+  zx = Math.min(mx, Math.max(-mx, zx)); zy = Math.min(my, Math.max(-my, zy));
+}
+function zApply() { zClamp(); zImg.style.transform = `translate(${zx}px, ${zy}px) scale(${zScale})`; $('zoom-reset').textContent = Math.round(zScale * 100) + '%'; stage.classList.toggle('zoomed', zScale > 1.01); }
+function zoomTo(s, px = 0, py = 0) { s = Math.min(Z_MAX, Math.max(1, s)); const k = s / zScale; zx = px - (px - zx) * k; zy = py - (py - zy) * k; zScale = s; zApply(); }
+function zReset() { zScale = 1; zx = zy = 0; zApply(); }
+function stagePoint(cx, cy) { const r = stage.getBoundingClientRect(); return [cx - r.left - r.width / 2, cy - r.top - r.height / 2]; }
+function zLoad() {
+  const ph = photos[zIndex];
+  zReset();
+  $('zoom-caption').textContent = `${activeProduct.nombre} · ${ph.label} (${zIndex + 1}/${photos.length})`;
+  zImg.alt = `${activeProduct.nombre} — ${ph.label}`;
+  zImg.onerror = () => { const normal = new URL(ph.src, location.href).href; if (zImg.src !== normal) zImg.src = normal; };
+  zImg.src = zoomSrc(ph.src);
+  $('zoom-prev').hidden = $('zoom-next').hidden = photos.filter(p => p.src).length < 2;
+}
+function zStep(delta) { const n = photos.length; do { zIndex = (zIndex + delta + n) % n; } while (!photos[zIndex].src); zLoad(); }
+function openZoom() { if (!activeProduct || !photos[photoIndex]?.src) return; zIndex = photoIndex; zLoad(); zoomDialog.showModal(); document.body.classList.add('dialog-open'); }
+zoomDialog.addEventListener('close', () => { if (productDialog.open) { photoIndex = zIndex; renderPhoto(); $('detail-image').focus(); } });
+$('detail-image').addEventListener('click', openZoom);
+$('detail-image').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(); } });
+$('zoom-open').onclick = openZoom;
+$('zoom-in').onclick = () => zoomTo(zScale * 1.5);
+$('zoom-out').onclick = () => zoomTo(zScale / 1.5);
+$('zoom-reset').onclick = zReset;
+$('zoom-prev').onclick = () => zStep(-1);
+$('zoom-next').onclick = () => zStep(1);
+stage.addEventListener('wheel', e => { e.preventDefault(); const [px, py] = stagePoint(e.clientX, e.clientY); zoomTo(zScale * Math.exp(-e.deltaY * 0.0015), px, py); }, { passive: false });
+stage.addEventListener('dblclick', e => { const [px, py] = stagePoint(e.clientX, e.clientY); if (zScale > 1.01) zReset(); else zoomTo(2.5, px, py); });
+const pts = new Map(); let pinch = null, down = null, lastTap = 0;
+stage.addEventListener('pointerdown', e => {
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 1) down = { x: e.clientX, y: e.clientY, t: Date.now() };
+  if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: zScale }; down = null; }
+});
+stage.addEventListener('pointermove', e => {
+  if (!pts.has(e.pointerId)) return;
+  const prev = pts.get(e.pointerId), cur = { x: e.clientX, y: e.clientY };
+  pts.set(e.pointerId, cur);
+  if (pts.size === 2 && pinch) { const [a, b] = [...pts.values()]; const [px, py] = stagePoint((a.x + b.x) / 2, (a.y + b.y) / 2); zoomTo(pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, px, py); }
+  else if (pts.size === 1 && zScale > 1.01) { zx += cur.x - prev.x; zy += cur.y - prev.y; zApply(); }
+});
+function pointerEnd(e) {
+  pts.delete(e.pointerId);
+  if (pts.size < 2) pinch = null;
+  if (!down || pts.size) return;
+  const dx = e.clientX - down.x, dy = e.clientY - down.y, quick = Date.now() - down.t < 350;
+  if (e.pointerType !== 'mouse' && quick && Math.hypot(dx, dy) < 10) {
+    if (Date.now() - lastTap < 320) { const [px, py] = stagePoint(e.clientX, e.clientY); if (zScale > 1.01) zReset(); else zoomTo(2.5, px, py); lastTap = 0; } else lastTap = Date.now();
+  } else if (zScale <= 1.01 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) zStep(dx < 0 ? 1 : -1);
+  down = null;
+}
+stage.addEventListener('pointerup', pointerEnd);
+stage.addEventListener('pointercancel', e => { pts.delete(e.pointerId); pinch = null; down = null; });
+zoomDialog.addEventListener('keydown', e => {
+  if (e.key === '+' || e.key === '=') zoomTo(zScale * 1.5);
+  else if (e.key === '-') zoomTo(zScale / 1.5);
+  else if (e.key === '0') zReset();
+  else if (e.key.startsWith('Arrow')) {
+    e.preventDefault();
+    if (zScale > 1.01) { const step = 80; if (e.key === 'ArrowLeft') zx += step; if (e.key === 'ArrowRight') zx -= step; if (e.key === 'ArrowUp') zy += step; if (e.key === 'ArrowDown') zy -= step; zApply(); }
+    else if (e.key === 'ArrowLeft') zStep(-1); else if (e.key === 'ArrowRight') zStep(1);
+  }
+});
+window.addEventListener('resize', () => { if (zoomDialog.open) zApply(); });
 $('detail-share').onclick = () => { if (activeProduct) share(location.href.split('#')[0] + '#producto=' + encodeURIComponent(activeProduct.id), 'MYTHOS · ' + activeProduct.nombre); };
 
 /* ---------- Favoritos ---------- */
