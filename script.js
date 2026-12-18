@@ -11,34 +11,44 @@ const store = (key, value) => { try { localStorage.setItem(key, JSON.stringify(v
 const pad = n => String(n).padStart(2, '0');
 const capitalize = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 /* "blanco", "dorado" → "Blanco y dorado" */
-const joinEs = v => { const a = (Array.isArray(v) ? v : [v]).filter(Boolean).map(String); if (!a.length) return ''; const t = a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0]; return capitalize(t); };
+const joinEs = v => Array.isArray(v) ? v.filter(Boolean).join(", ") : String(v ?? "");
 const plain = s => String(s ?? '').replace(/\*/g, '');
 
 /* ---------- Datos ---------- */
 const sources = (window.MYTHOS_SOURCES || []).filter(s => s && s.id);
 const sourceById = new Map(sources.map(s => [s.id, s]));
-const sourceLabel = s => s.tipo === 'secundaria' ? 'S' + s.id.slice(1) : s.id.slice(1);
+const sourceLabel = s => s.tipo === 'secundaria' ? s.id.slice(1) + '.' : '[' + s.id.slice(1) + ']';
 const products = (window.MYTHOS_PRODUCTS || []).filter(p => p && p.id && p.nombre).map((p, i) => ({ ...p, id: String(p.id), numero: i + 1, imagenes: p.imagenes || {} }));
 const ids = new Set(products.map(p => p.id));
 const storedFavorites = read('mythos-favorites', []);
 let favorites = new Set((Array.isArray(storedFavorites) ? storedFavorites : []).map(String).filter(id => ids.has(id)));
 
-/* Texto enriquecido: *cursiva* y llamadas [1] / [S8] a la bibliografía. */
+/* Texto enriquecido: *cursiva* y llamadas a la bibliografía tal como
+   aparecen en el PDF: [1], [9 y 10]… Cada número enlaza a su fuente primaria. */
 function rich(parent, text, linkPrefix) {
-  const parts = String(text ?? '').split(/(\*[^*]+\*|\s?\[S?\d+\])/g);
+  const parts = String(text ?? '').split(/(\*[^*]+\*|\[\d+(?: y \d+)?\]|https?:\/\/\S+)/g);
+  const refLink = n => {
+    const id = 'p' + n;
+    if (!linkPrefix) return n;
+    const a = node('a', 'ref-mark', n);
+    a.href = '#' + linkPrefix + id;
+    a.setAttribute('aria-label', 'Ver fuente ' + n);
+    a.addEventListener('click', e => { e.preventDefault(); const target = $(linkPrefix + id); if (target) { target.scrollIntoView({ behavior: 'smooth', block: 'center' }); target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash'); } });
+    return a;
+  };
   for (const part of parts) {
     if (!part) continue;
     const em = part.match(/^\*([^*]+)\*$/);
-    const ref = part.match(/^\s?\[(S?)(\d+)\]$/);
+    const ref = part.match(/^\[(\d+)(?: y (\d+))?\]$/);
     if (em) parent.append(node('em', '', em[1]));
-    else if (ref && linkPrefix) {
-      const id = (ref[1] ? 's' : 'p') + ref[2];
-      const a = node('a', 'ref-mark', '[' + ref[1] + ref[2] + ']');
-      a.href = '#' + linkPrefix + id;
-      a.setAttribute('aria-label', 'Ver fuente ' + ref[1] + ref[2]);
-      a.addEventListener('click', e => { e.preventDefault(); const target = $(linkPrefix + id); if (target) { target.scrollIntoView({ behavior: 'smooth', block: 'center' }); target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash'); } });
-      const sup = node('sup'); sup.append(a); parent.append(' ', sup);
-    } else if (!ref) parent.append(part);
+    else if (/^https?:\/\//.test(part)) { const a = node('a', 'bib-url', part); a.href = part; a.target = '_blank'; a.rel = 'noopener noreferrer'; parent.append(a); }
+    else if (ref) {
+      const span = node('span', 'ref-group');
+      span.append('[', refLink(ref[1]));
+      if (ref[2]) span.append(' y ', refLink(ref[2]));
+      span.append(']');
+      parent.append(span);
+    } else parent.append(part);
   }
   return parent;
 }
@@ -169,7 +179,7 @@ function cardSlider(p) {
 
 function inscription(p) {
   const dl = node('dl', 'card-specs');
-  [[p.etiqueta || 'Prenda', plain(p.prenda)], ['Color', joinEs(p.colores)], ['Material', joinEs(p.materiales)]].forEach(([t, v]) => { const row = node('div'); row.append(node('dt', '', t), node('dd', '', v)); dl.append(row); });
+  [[p.etiqueta || 'Prenda', plain(p.prenda)], ['Colores', joinEs(p.colores)], ['Materiales', joinEs(p.materiales)]].forEach(([t, v]) => { const row = node('div'); row.append(node('dt', '', t), node('dd', '', v)); dl.append(row); });
   return dl;
 }
 
@@ -230,12 +240,12 @@ function renderPhoto() {
 function sourceEntry(s, idPrefix, withPieces) {
   const item = node('div', 'bib-entry');
   item.id = idPrefix + s.id;
-  const num = node('span', 'bib-num', '[' + sourceLabel(s) + ']');
+  const num = node('span', 'bib-num', sourceLabel(s));
   const body = node('div', 'bib-body');
   body.append(rich(node('p', 'bib-cite'), s.cita));
-  (s.notas || []).forEach(n => body.append(rich(node('p', 'bib-note'), n)));
+  (s.enlaces || []).forEach(l => { const a = node('a', 'bib-url', l.url); a.href = l.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; body.append(node('p', 'bib-link')); body.lastChild.append(a); });
+  (s.notas || []).forEach(n => body.append(rich(node('p', 'bib-note'), (s.tipo === 'primaria' ? '• ' : '') + n)));
   const links = node('div', 'bib-links');
-  (s.enlaces || []).forEach(l => { const a = node('a', 'bib-url', (l.texto || 'Consultar fuente') + ' ↗'); a.href = l.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; links.append(a); });
   if (withPieces) {
     const linked = products.filter(p => (p.fuentes || []).includes(s.id));
     linked.forEach(p => { const b = node('button', 'bib-piece', p.nombre); b.type = 'button'; b.setAttribute('aria-label', 'Abrir la ficha de ' + p.nombre); b.onclick = () => showProduct(p); links.append(b); });
@@ -389,7 +399,7 @@ document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.ke
 function renderBibliography() {
   const target = $('bibliography-list');
   target.replaceChildren();
-  for (const [tipo, title] of [['primaria', 'Fuentes primarias: textos clásicos'], ['secundaria', 'Fuentes secundarias: estudios y recursos mitológicos']]) {
+  for (const [tipo, title] of [['primaria', '1. Fuentes primarias: textos clásicos'], ['secundaria', '2. Fuentes secundarias: estudios y recursos mitológicos']]) {
     const group = node('div', 'bib-group');
     group.append(node('h3', '', title));
     sources.filter(s => s.tipo === tipo).forEach(s => group.append(sourceEntry(s, 'bib-', true)));
